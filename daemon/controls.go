@@ -1518,9 +1518,14 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	p.state.player.Timestamp = time.Now().UnixMilli()
 	p.state.player.PositionAsOfTimestamp = 0
 
-	if !hasNextTrack && !p.app.cfg.DisableAutoplay && !strings.HasPrefix(p.state.player.ContextUri, "spotify:station:") {
-		p.startAutoplay(seed, drop, then)
-		return
+	if !hasNextTrack && !p.app.cfg.DisableAutoplay {
+		if autoplayUri, ok := autoplayContextUri(p.state.player.ContextUri, seed); ok {
+			if autoplayUri != p.state.player.ContextUri {
+				p.app.log.Infof("station %s ran out, carrying on from %s", p.state.player.ContextUri, autoplayUri)
+			}
+			p.startAutoplay(autoplayUri, seed, drop, then)
+			return
+		}
 	}
 
 	if !hasNextTrack {
@@ -1569,9 +1574,36 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	})
 }
 
-// startAutoplay resolves a station to carry on with once the context has run
-// out, and starts playing it.
-func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(bool, error)) {
+// autoplayContextUri names the context autoplay is asked to carry on from once
+// contextUri has run out, given the recently played tracks (oldest first), and
+// says false when nothing should follow.
+//
+// A context carries on from itself. A station cannot: Spotify answers 204 to
+// autoplay for a station, and it never serves a station past its second page
+// (the third page's url points at radio-router, which answers 404), so every
+// station ends after 100 tracks. It carries on from its last played track
+// instead, which Spotify answers with a new station of mostly unheard tracks,
+// the recent ones being left out.
+func autoplayContextUri(contextUri string, recent []string) (string, bool) {
+	if !strings.HasPrefix(contextUri, "spotify:station:") {
+		return contextUri, true
+	}
+
+	if len(recent) == 0 {
+		return "", false
+	}
+
+	last := recent[len(recent)-1]
+	if !strings.HasPrefix(last, "spotify:track:") {
+		return "", false
+	}
+
+	return last, true
+}
+
+// startAutoplay resolves a station to carry on from contextUri with once the
+// context has run out, and starts playing it.
+func (p *AppPlayer) startAutoplay(contextUri string, prevTrackUris []string, drop bool, then func(bool, error)) {
 	p.state.player.Suppressions = &connectpb.Suppressions{}
 
 	if len(prevTrackUris) == 0 {
@@ -1580,8 +1612,7 @@ func (p *AppPlayer) startAutoplay(prevTrackUris []string, drop bool, then func(b
 		return
 	}
 
-	contextUri := p.state.player.ContextUri
-	p.app.log.Debugf("resolving autoplay station for %d tracks", len(prevTrackUris))
+	p.app.log.Debugf("resolving autoplay station from %s for %d tracks", contextUri, len(prevTrackUris))
 
 	p.loadGen++
 	p.loader.submit(loaderJob{
