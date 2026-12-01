@@ -162,6 +162,11 @@ type AppPlayer struct {
 	// of refused tracks (even at the very start of a context) advances to the first playable
 	// one instead of freezing, and can never loop forever. Reset to 0 on any successful load.
 	consecutiveUnplayableSkips int
+
+	// consecutiveKeyRefusals counts the audio keys Spotify refused in a row, so
+	// that advancing past them can back off, see keyRefusalBackoff. Reset by any
+	// load that does not end in a refused key.
+	consecutiveKeyRefusals int
 }
 
 // requestLogout hands this player back to the daemon to be torn down. With

@@ -865,7 +865,7 @@ func (p *AppPlayer) loadCurrentTrack(paused, drop, resume bool, delay time.Durat
 	var notBefore time.Time
 	if delay > 0 {
 		notBefore = time.Now().Add(delay)
-		p.app.log.WithField("uri", spotId.Uri()).Debugf("holding load for %s in case another skip follows", delay)
+		p.app.log.WithField("uri", spotId.Uri()).Debugf("holding load for %s", delay)
 	}
 
 	p.loader.submit(loaderJob{
@@ -1537,20 +1537,29 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 	p.loadCurrentTrack(!hasNextTrack, drop, true, delay, func(err error) {
 		if err == nil {
 			p.consecutiveUnplayableSkips = 0
+			p.consecutiveKeyRefusals = 0
 			then(hasNextTrack, nil)
 			return
 		}
 
 		if !isUnplayableMedia(err) {
 			p.consecutiveUnplayableSkips = 0
+			p.consecutiveKeyRefusals = 0
 			then(false, fmt.Errorf("failed loading current track (advance to %s): %w", uri, err))
 			return
 		}
 
+		var backoff time.Duration
 		var keyErr *audio.KeyProviderError
 		if errors.As(err, &keyErr) {
+			p.consecutiveKeyRefusals++
+			backoff = keyRefusalBackoff(p.consecutiveKeyRefusals)
 			p.app.log.WithError(err).Warnf("skipping track: Spotify refused the audio key (code %d) for this playback context: %s", keyErr.Code, uri)
+			if backoff > 0 {
+				p.app.log.Infof("%d audio keys refused in a row, waiting %s before the next track", p.consecutiveKeyRefusals, backoff)
+			}
 		} else {
+			p.consecutiveKeyRefusals = 0
 			p.app.log.WithError(err).Infof("skipping unplayable media: %s", uri)
 		}
 
@@ -1565,8 +1574,33 @@ func (p *AppPlayer) advanceTo(hasNextTrack bool, seed []string, drop bool, delay
 			return
 		}
 
-		p.advanceNext(true, drop, 0, then)
+		p.advanceNext(true, drop, backoff, then)
 	})
+}
+
+// A track or two whose key is refused is ordinary: Spotify gates some tracks
+// per context. A long run of refusals is Spotify throttling the account, and
+// asking for the next key at once only keeps it throttled. So past
+// keyRefusalsBeforeBackoff refusals in a row, the next load waits, starting at
+// keyRefusalBackoffBase and doubling up to keyRefusalBackoffMax. A skip made
+// meanwhile still replaces the waiting load at once.
+const (
+	keyRefusalsBeforeBackoff = 2
+	keyRefusalBackoffBase    = time.Second
+	keyRefusalBackoffMax     = 16 * time.Second
+)
+
+// keyRefusalBackoff reports how long to wait before loading the next track
+// after refused audio keys in a row.
+func keyRefusalBackoff(refusals int) time.Duration {
+	n := refusals - keyRefusalsBeforeBackoff
+	if n <= 0 {
+		return 0
+	}
+	if n > 5 {
+		return keyRefusalBackoffMax
+	}
+	return min(keyRefusalBackoffBase<<(n-1), keyRefusalBackoffMax)
 }
 
 // startAutoplay resolves a station to carry on with once the context has run
