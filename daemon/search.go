@@ -40,7 +40,7 @@ var (
 	searchPlaylistsOp   = searchOperation{"searchPlaylists", "d520014e748f9ea44f7707d8df1819867ac1205e8b7f3e28f22fe5fc858921b1"}
 	searchPodcastsOp    = searchOperation{"searchPodcasts", "0195d9f61b43606d490bca64c3456e3593528cea6cc05c7e822c7c42beed0f4e"}
 	searchEpisodesOp    = searchOperation{"searchFullEpisodes", "397a4e93a21d140d088cfd26641133c5146a2f5f08e420654868153e720f5571"}
-	searchSuggestionsOp = searchOperation{"searchSuggestions", "f244254b94c0e824d458ac216e0f8406a73f2f69a9ff52831a2f78fa774ff6ce"}
+	searchSuggestionsOp = searchOperation{"searchSuggestions", "384b40abf8539c17d0627bc004f87b92b98bead65ff7173f68895633c66b1c06"}
 )
 
 // searchVariables are the variables the web player sends with a search of one
