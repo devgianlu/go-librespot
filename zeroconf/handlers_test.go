@@ -77,6 +77,14 @@ func (suite *HandlersSuite) TestGetInfoDescribesTheDevice() {
 	suite.Equal(101, got.Status)
 	suite.Equal("OK", got.StatusString)
 	suite.Equal("PREMIUM", got.AccountReq)
+
+	// Mobile clients (Android/iOS) rely on clientID and updated protocol fields
+	// to mint addUser blobs compatible with go-librespot's login5 client ID.
+	suite.Equal(librespot.ClientIdHex, got.ClientID)
+	suite.Equal("2.9.0", got.Version)
+	suite.Equal("1", got.ResolverVersion)
+	suite.Equal("streaming", got.Scope)
+	suite.Equal(1, got.SupportedCapabilities)
 }
 
 func (suite *HandlersSuite) TestGetInfoReportsTheCurrentUser() {
