@@ -707,6 +707,7 @@ func (app *App) withAppPlayer(ctx context.Context, appPlayerFunc func(context.Co
 
 	return app.zeroconf.Serve(func(req zeroconf.NewUserRequest) bool {
 		setSession(nil)
+		app.zeroconf.SetCurrentUser("")
 
 		newAppPlayer, err := app.newAppPlayer(ctx, session.BlobCredentials{
 			Username: req.Username,
