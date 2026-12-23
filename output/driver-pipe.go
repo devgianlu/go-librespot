@@ -55,10 +55,10 @@ func newPipeTransform(format string) (func([]float32, []byte) int, error) {
 			return len(in) * 2
 		}, nil
 	case "s32le":
-		// float32 rounds 2147483647 up to 2^31, so scale in float64.
+		// float32 cannot hold MaxInt32, so scale and saturate in float64.
 		return func(in []float32, out []byte) int {
 			for i := 0; i < len(in); i++ {
-				sample := int32(float64(clampSample(in[i], 1)) * 2147483647)
+				sample := int32(min(float64(clampSample(in[i], 1))*(1<<31), math.MaxInt32))
 				binary.LittleEndian.PutUint32(out[i*4:], uint32(sample))
 			}
 			return len(in) * 4

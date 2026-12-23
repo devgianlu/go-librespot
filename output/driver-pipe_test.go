@@ -82,13 +82,14 @@ func TestPipeTransformS32LEBounds(t *testing.T) {
 		want int32
 	}{
 		{0, 0},
-		{0.5, 1073741823},
+		{0.5, 1073741824},
+		{-0.5, -1073741824},
 		{1, 2147483647},
 		{1.02, 2147483647},
 		{100, 2147483647},
-		{-1, -2147483647},
-		{-1.02, -2147483647},
-		{-100, -2147483647},
+		{-1, -2147483648},
+		{-1.02, -2147483648},
+		{-100, -2147483648},
 	}
 
 	for _, c := range cases {
@@ -132,6 +133,19 @@ func TestPipeTransformInRangeUnchanged(t *testing.T) {
 	for i, v := range in {
 		if want := int16(v * 32768); out[i] != want {
 			t.Errorf("s16le(%v) = %d, want %d (unclamped path changed)", v, out[i], want)
+		}
+	}
+}
+
+func TestPipeTransformS32LEPreserves16BitSamples(t *testing.T) {
+	var in []float32
+	for s := math.MinInt16; s <= math.MaxInt16; s++ {
+		in = append(in, float32(s)/(1<<15))
+	}
+
+	for i, got := range s32(t, in) {
+		if want := int32(math.MinInt16+i) << 16; got != want {
+			t.Fatalf("s32le(%v) = %d, want %d", in[i], got, want)
 		}
 	}
 }
