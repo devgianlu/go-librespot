@@ -173,6 +173,10 @@ func comRelease(release uintptr, obj unsafe.Pointer) {
 	_, _, _ = syscallN(release, uintptr(obj))
 }
 
+// Callers pass the addresses of locals as uintptr. Without the directive those
+// stay on the stack, and the address goes stale if the stack moves.
+//
+//go:uintptrescapes
 func syscallN(trap uintptr, args ...uintptr) (uintptr, uintptr, error) {
 	return syscall.SyscallN(trap, args...)
 }
