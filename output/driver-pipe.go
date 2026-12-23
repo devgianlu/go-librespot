@@ -107,10 +107,12 @@ func (out *pipeOutput) outputLoop() {
 
 		if n > 0 {
 			nn := out.transform(floats[:n], bytes)
-			_, err := out.file.Write(bytes[:nn])
+			err := out.writePipe(bytes[:nn])
 			if err != nil {
-				out.err <- err
-				out.closed = true
+				if !out.closed {
+					out.err <- err
+					out.closed = true
+				}
 				out.lock.Unlock()
 				break
 			}
