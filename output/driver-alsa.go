@@ -334,16 +334,8 @@ func (out *alsaOutput) logParams(params *C.snd_pcm_hw_params_t) error {
 func floatLeToS16Le(floats []float32) []C.int16_t {
 	shorts := make([]C.int16_t, len(floats))
 	for i, f := range floats {
-		// Clip the float to the range [-1.0, 1.0]
-		if f < -1.0 {
-			f = -1.0
-		}
-		if f > 1.0 {
-			f = 1.0
-		}
-
-		// Convert to int16 (short) in the range [-32768, 32767]
-		shorts[i] = C.int16_t(f * 32767)
+		// The decoders divide by 2^15, so any other scale alters 16-bit audio.
+		shorts[i] = C.int16_t(clampSample(f, maxSampleValueS16) * (1 << 15))
 	}
 	return shorts
 }
