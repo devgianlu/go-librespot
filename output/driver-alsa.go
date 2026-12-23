@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sync"
 	"time"
 	"unsafe"
@@ -350,16 +351,15 @@ func floatLeToS16Le(floats []float32) []C.int16_t {
 func floatLeToS32Le(floats []float32) []C.int32_t {
 	ints := make([]C.int32_t, len(floats))
 	for i, f := range floats {
-		// Clip the float to the range [-1.0, 1.0]
-		if f < -1.0 {
-			f = -1.0
+		// MaxInt32 rounds to 2^31 in float32. Saturate before conversion.
+		switch {
+		case f >= 1:
+			ints[i] = math.MaxInt32
+		case f <= -1:
+			ints[i] = math.MinInt32
+		default:
+			ints[i] = C.int32_t(f * (1 << 31))
 		}
-		if f > 1.0 {
-			f = 1.0
-		}
-
-		// Convert to int32 in the range [-2147483648, 2147483647]
-		ints[i] = C.int32_t(f * 2147483647)
 	}
 	return ints
 }
