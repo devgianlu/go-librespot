@@ -226,10 +226,12 @@ func (out *wasapiOutput) write() error {
 		return nil
 	}
 
-	if n > 0 && !external {
-		gain := volume * volume
-		for i := 0; i < n; i++ {
-			samples[i] *= gain
+	if n > 0 {
+		if !external {
+			gain := volume * volume
+			for i := 0; i < n; i++ {
+				samples[i] *= gain
+			}
 		}
 
 		dst, err := render.GetBuffer(uint32(n / channels))
