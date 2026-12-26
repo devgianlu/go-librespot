@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1108,6 +1109,76 @@ func TestApiUnreadRequestIsUnavailable(t *testing.T) {
 
 	resp := ts.do(http.MethodGet, "/status", nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
+
+// A client that never finishes its request headers, or that leaves a
+// kept-alive connection idle, must not hold the connection open for good. The
+// events websocket is long-lived on purpose and must outlast both limits.
+func TestApiClosesSlowAndIdleConnections(t *testing.T) {
+	oldHeader, oldIdle := apiReadHeaderTimeout, apiIdleTimeout
+	apiReadHeaderTimeout, apiIdleTimeout = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { apiReadHeaderTimeout, apiIdleTimeout = oldHeader, oldIdle })
+
+	ts := newTestServer(t, okReply)
+	addr := strings.TrimPrefix(ts.url, "http://")
+
+	// requireClosed reads from r until the server hangs up on conn.
+	requireClosed := func(t *testing.T, conn net.Conn, r io.Reader) {
+		require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+		_, err := io.Copy(io.Discard, r)
+		require.NoError(t, err, "server did not close the connection")
+	}
+
+	t.Run("unfinished headers", func(t *testing.T) {
+		conn, err := net.Dial("tcp", addr)
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\n"))
+		require.NoError(t, err)
+
+		requireClosed(t, conn, conn)
+	})
+
+	t.Run("idle after a request", func(t *testing.T) {
+		conn, err := net.Dial("tcp", addr)
+		require.NoError(t, err)
+		defer func() { _ = conn.Close() }()
+
+		_, err = conn.Write([]byte("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"))
+		require.NoError(t, err)
+
+		r := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(r, nil)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+
+		requireClosed(t, conn, r)
+	})
+
+	t.Run("events websocket stays open", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		conn, _, err := websocket.Dial(ctx, "ws://"+addr+"/events", nil)
+		require.NoError(t, err)
+		defer func() { _ = conn.Close(websocket.StatusNormalClosure, "") }()
+
+		require.Eventually(t, func() bool {
+			ts.server.clientsLock.RLock()
+			defer ts.server.clientsLock.RUnlock()
+			return len(ts.server.clients) == 1
+		}, 2*time.Second, 10*time.Millisecond)
+
+		time.Sleep(3 * apiIdleTimeout)
+		ts.server.Emit(&ApiEvent{Type: ApiEventTypeVolume, Data: ApiEventDataVolume{Value: 55, Max: 100}})
+
+		_, raw, err := conn.Read(ctx)
+		require.NoError(t, err)
+		require.JSONEq(t, `{"type":"volume","data":{"value":55,"max":100}}`, string(raw))
+	})
 }
 
 // Without zeroconf nothing reads the requests until the login is done, so they

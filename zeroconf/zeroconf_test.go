@@ -3,6 +3,7 @@
 package zeroconf
 
 import (
+	"bufio"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -10,6 +11,8 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -153,5 +156,83 @@ func TestHandleAddUserAuthenticatingSameUserShortCircuits(t *testing.T) {
 	}
 	if resp.Status != 101 {
 		t.Fatalf("unexpected response status: %d", resp.Status)
+	}
+}
+
+// A client that never finishes its request headers, or that leaves a
+// kept-alive connection idle, must not hold the connection open for good.
+func TestServeClosesSlowAndIdleConnections(t *testing.T) {
+	oldHeader, oldIdle := readHeaderTimeout, idleTimeout
+	readHeaderTimeout, idleTimeout = 100*time.Millisecond, 100*time.Millisecond
+	t.Cleanup(func() { readHeaderTimeout, idleTimeout = oldHeader, oldIdle })
+
+	z := newTestZeroconf(t)
+	registrar := NewMockServiceRegistrar(t)
+	registrar.EXPECT().Shutdown().Return()
+	z.registrar = registrar
+
+	var err error
+	z.listener, err = net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed listening: %v", err)
+	}
+
+	served := make(chan error, 1)
+	go func() { served <- z.Serve(func(NewUserRequest) bool { return false }) }()
+	t.Cleanup(func() {
+		z.Close()
+		<-served
+	})
+
+	t.Run("unfinished headers", func(t *testing.T) {
+		conn, err := net.Dial("tcp", z.listener.Addr().String())
+		if err != nil {
+			t.Fatalf("failed dialing: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if _, err := conn.Write([]byte("GET /?action=getInfo HTTP/1.1\r\nHost: localhost\r\n")); err != nil {
+			t.Fatalf("failed writing: %v", err)
+		}
+
+		requireClosedByServer(t, conn, conn)
+	})
+
+	t.Run("idle after a request", func(t *testing.T) {
+		conn, err := net.Dial("tcp", z.listener.Addr().String())
+		if err != nil {
+			t.Fatalf("failed dialing: %v", err)
+		}
+		defer func() { _ = conn.Close() }()
+
+		if _, err := conn.Write([]byte("GET /?action=getInfo HTTP/1.1\r\nHost: localhost\r\n\r\n")); err != nil {
+			t.Fatalf("failed writing: %v", err)
+		}
+
+		r := bufio.NewReader(conn)
+		resp, err := http.ReadResponse(r, nil)
+		if err != nil {
+			t.Fatalf("failed reading response: %v", err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unexpected status code: %d", resp.StatusCode)
+		}
+
+		requireClosedByServer(t, conn, r)
+	})
+}
+
+// requireClosedByServer reads from r until the server hangs up on conn,
+// failing if it is still open after a few seconds.
+func requireClosedByServer(t *testing.T, conn net.Conn, r io.Reader) {
+	t.Helper()
+
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("failed setting read deadline: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, r); err != nil {
+		t.Fatalf("server did not close the connection: %v", err)
 	}
 }

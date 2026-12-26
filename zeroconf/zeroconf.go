@@ -12,10 +12,18 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
 	"github.com/devgianlu/go-librespot/dh"
 	devicespb "github.com/devgianlu/go-librespot/proto/spotify/connectstate/devices"
+)
+
+// How long a client may take to send its request headers, and how long a
+// kept-alive connection may sit idle. Variables so tests need not wait them out.
+var (
+	readHeaderTimeout = 10 * time.Second
+	idleTimeout       = 60 * time.Second
 )
 
 type Zeroconf struct {
@@ -313,7 +321,8 @@ func (z *Zeroconf) Serve(handler HandleNewRequestFunc) error {
 	})
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- http.Serve(z.listener, mux) }()
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout}
+	go func() { serveErr <- server.Serve(z.listener) }()
 
 	for {
 		select {
