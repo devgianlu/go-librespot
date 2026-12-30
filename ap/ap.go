@@ -180,14 +180,28 @@ func (ap *Accesspoint) ConnectStored(ctx context.Context, username string, data 
 }
 
 func (ap *Accesspoint) ConnectBlob(ctx context.Context, username string, encryptedBlob64 []byte) error {
-	encryptedBlob := make([]byte, base64.StdEncoding.DecodedLen(len(encryptedBlob64)))
-	if written, err := base64.StdEncoding.Decode(encryptedBlob, encryptedBlob64); err != nil {
-		return fmt.Errorf("failed decoding encrypted blob: %w", err)
-	} else {
-		encryptedBlob = encryptedBlob[:written]
+	creds, err := decodeBlob(ap.deviceId, username, encryptedBlob64)
+	if err != nil {
+		return err
 	}
 
-	secret := sha1.Sum([]byte(ap.deviceId))
+	return ap.Connect(ctx, creds)
+}
+
+// decodeBlob decrypts and parses the credentials blob received through zeroconf.
+// Its keys derive from public values, so the content is controlled by anyone on
+// the network and none of its lengths can be trusted.
+func decodeBlob(deviceId, username string, encryptedBlob64 []byte) (*pb.LoginCredentials, error) {
+	encryptedBlob := make([]byte, base64.StdEncoding.DecodedLen(len(encryptedBlob64)))
+	written, err := base64.StdEncoding.Decode(encryptedBlob, encryptedBlob64)
+	if err != nil {
+		return nil, fmt.Errorf("failed decoding encrypted blob: %w", err)
+	}
+
+	// ignore an incomplete last block, it cannot be decrypted
+	encryptedBlob = encryptedBlob[:written-written%aes.BlockSize]
+
+	secret := sha1.Sum([]byte(deviceId))
 	baseKey := pbkdf2.Key(secret[:], []byte(username), 256, 20, sha1.New)
 
 	key := make([]byte, 24)
@@ -196,11 +210,11 @@ func (ap *Accesspoint) ConnectBlob(ctx context.Context, username string, encrypt
 
 	bc, err := aes.NewCipher(key)
 	if err != nil {
-		return fmt.Errorf("failed initializing AES cipher: %w", err)
+		return nil, fmt.Errorf("failed initializing AES cipher: %w", err)
 	}
 
 	decryptedBlob := make([]byte, len(encryptedBlob))
-	for i := 0; i < len(encryptedBlob)-1; i += aes.BlockSize {
+	for i := 0; i < len(encryptedBlob); i += aes.BlockSize {
 		bc.Decrypt(decryptedBlob[i:], encryptedBlob[i:])
 	}
 
@@ -214,28 +228,44 @@ func (ap *Accesspoint) ConnectBlob(ctx context.Context, username string, encrypt
 	_, _ = blob.Seek(1, io.SeekCurrent)
 
 	// discard some more bytes
-	discardLen, _ := binary.ReadUvarint(blob)
+	discardLen, err := binary.ReadUvarint(blob)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading blob discard length: %w", err)
+	} else if discardLen > uint64(blob.Len()) {
+		return nil, fmt.Errorf("invalid blob discard length: %d", discardLen)
+	}
 	_, _ = blob.Seek(int64(discardLen), io.SeekCurrent)
 
 	// discard another byte
 	_, _ = blob.Seek(1, io.SeekCurrent)
 
 	// read authentication type
-	authTyp, _ := binary.ReadUvarint(blob)
+	authTyp, err := binary.ReadUvarint(blob)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading blob authentication type: %w", err)
+	}
 
 	// discard another byte
 	_, _ = blob.Seek(1, io.SeekCurrent)
 
 	// read auth data
-	authDataLen, _ := binary.ReadUvarint(blob)
-	authData := make([]byte, authDataLen)
-	_, _ = blob.Read(authData)
+	authDataLen, err := binary.ReadUvarint(blob)
+	if err != nil {
+		return nil, fmt.Errorf("failed reading blob auth data length: %w", err)
+	} else if authDataLen > uint64(blob.Len()) {
+		return nil, fmt.Errorf("invalid blob auth data length: %d", authDataLen)
+	}
 
-	return ap.Connect(ctx, &pb.LoginCredentials{
+	authData := make([]byte, authDataLen)
+	if _, err := io.ReadFull(blob, authData); err != nil {
+		return nil, fmt.Errorf("failed reading blob auth data: %w", err)
+	}
+
+	return &pb.LoginCredentials{
 		Typ:      pb.AuthenticationType(authTyp).Enum(),
 		Username: proto.String(username),
 		AuthData: authData,
-	})
+	}, nil
 }
 
 func (ap *Accesspoint) Connect(ctx context.Context, creds *pb.LoginCredentials) error {
