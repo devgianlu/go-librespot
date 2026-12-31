@@ -338,16 +338,19 @@ func (tl *List) GoStart(ctx context.Context) bool {
 	return true
 }
 
-func (tl *List) PeekNext(ctx context.Context) *connectpb.ContextTrack {
+// PeekNext returns the track GoNext would move to, or nil if there is none. It
+// is a ProvidedTrack because a context track may carry only a gid, and what
+// plays next has to be named to be prefetched.
+func (tl *List) PeekNext(ctx context.Context) *connectpb.ProvidedTrack {
 	if tl.playingQueue && len(tl.queue) > 1 {
-		return tl.queue[1]
+		return librespot.ContextTrackToProvidedTrack(tl.ctx.Type(), tl.queue[1])
 	} else if !tl.playingQueue && len(tl.queue) > 0 {
-		return tl.queue[0]
+		return librespot.ContextTrackToProvidedTrack(tl.ctx.Type(), tl.queue[0])
 	}
 
 	iter := tl.tracks.iterHere()
 	if iter.next(ctx) {
-		return iter.get().item
+		return librespot.ContextTrackToProvidedTrack(tl.ctx.Type(), iter.get().item)
 	}
 
 	return nil

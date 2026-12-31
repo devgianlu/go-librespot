@@ -288,3 +288,22 @@ func (suite *TrackListInternalSuite) TestAllTracksIsResidentAndBounded() {
 func TestTrackListInternalSuite(t *testing.T) {
 	suite.Run(t, new(TrackListInternalSuite))
 }
+
+// TestPeekNextNamesTrackWithOnlyGid covers a transferred context: the desktop
+// client hands its pages over with tracks that carry a gid and no uri. Peeking
+// has to name the next track all the same, or it is never prefetched.
+func (suite *TrackListInternalSuite) TestPeekNextNamesTrackWithOnlyGid() {
+	gid := func(b byte) []byte { return append(make([]byte, 15), b) }
+	suite.resolver.EXPECT().Page(mock.Anything, 0).Return([]*connectpb.ContextTrack{{Gid: gid(1)}, {Gid: gid(2)}}, nil)
+	suite.resolver.EXPECT().Page(mock.Anything, 1).Return(nil, io.EOF).Maybe()
+
+	ctx := context.Background()
+	suite.Require().True(suite.list.GoStart(ctx))
+
+	next := suite.list.PeekNext(ctx)
+	suite.Require().NotNil(next)
+	peeked := next.Uri
+
+	suite.Require().True(suite.list.GoNext(ctx))
+	suite.Equal(suite.list.CurrentTrack().Uri, peeked)
+}
