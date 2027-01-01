@@ -32,6 +32,13 @@ const timeout = 10 * time.Second
 // it. A variable so tests need not wait it out.
 var requestPickupTimeout = timeout
 
+// How long a client may take to send its request headers, and how long a
+// kept-alive connection may sit idle. Variables so tests need not wait them out.
+var (
+	apiReadHeaderTimeout = 10 * time.Second
+	apiIdleTimeout       = 60 * time.Second
+)
+
 type ApiServer interface {
 	Emit(ev *ApiEvent)
 	Receive() <-chan ApiRequest
@@ -1084,11 +1091,13 @@ func (s *ConcreteApiServer) serve() {
 		ExposedHeaders:      []string{"Retry-After"},
 	})
 
+	server := &http.Server{Handler: c.Handler(handler), ReadHeaderTimeout: apiReadHeaderTimeout, IdleTimeout: apiIdleTimeout}
+
 	var err error
 	if len(s.certFile) > 0 && len(s.keyFile) > 0 {
-		err = http.ServeTLS(s.listener, c.Handler(handler), s.certFile, s.keyFile)
+		err = server.ServeTLS(s.listener, s.certFile, s.keyFile)
 	} else {
-		err = http.Serve(s.listener, c.Handler(handler))
+		err = server.Serve(s.listener)
 	}
 
 	if s.close.Load() {
