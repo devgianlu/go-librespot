@@ -12,12 +12,16 @@ import (
 	"time"
 
 	librespot "github.com/devgianlu/go-librespot"
+	"github.com/devgianlu/go-librespot/ap"
 	"github.com/devgianlu/go-librespot/apresolve"
 	"github.com/devgianlu/go-librespot/cache"
+	"github.com/devgianlu/go-librespot/login5"
 	"github.com/devgianlu/go-librespot/mpris"
 	"github.com/devgianlu/go-librespot/player"
 	"github.com/devgianlu/go-librespot/playplay"
+	pb "github.com/devgianlu/go-librespot/proto/spotify"
 	devicespb "github.com/devgianlu/go-librespot/proto/spotify/connectstate/devices"
+	login5pb "github.com/devgianlu/go-librespot/proto/spotify/login5/v3"
 	"github.com/devgianlu/go-librespot/session"
 	"github.com/devgianlu/go-librespot/zeroconf"
 	"golang.org/x/exp/rand"
@@ -368,14 +372,56 @@ func (app *App) runZeroconf(ctx context.Context) error {
 		if app.cfg.Credentials.Zeroconf.PersistCredentials && len(app.state.Credentials.Data) > 0 {
 			app.log.WithField("username", librespot.ObfuscateUsername(app.state.Credentials.Username)).
 				Infof("loading previously persisted zeroconf credentials")
-			return app.newAppPlayer(ctx, session.StoredCredentials{
+			appPlayer, err := app.newAppPlayer(ctx, session.StoredCredentials{
 				Username: app.state.Credentials.Username,
 				Data:     app.state.Credentials.Data,
 			})
+			if err != nil && rejectedCredentials(err) {
+				// Spotify turned the stored credentials down, so they will
+				// never work again. Exiting here would leave the device
+				// unreachable for every account until the state file is
+				// removed by hand: forget them and wait for zeroconf instead.
+				app.log.WithError(err).WithField("username", librespot.ObfuscateUsername(app.state.Credentials.Username)).
+					Warnf("persisted zeroconf credentials were rejected, forgetting them")
+				if err := app.forgetCredentials(); err != nil {
+					app.log.WithError(err).Errorf("failed forgetting rejected zeroconf credentials")
+				}
+				return nil, nil
+			}
+			return appPlayer, err
 		}
 
 		return nil, nil
 	})
+}
+
+// rejectedCredentials reports whether err means Spotify refused the
+// credentials themselves, as opposed to failing to answer: only then are
+// they worth throwing away. An outage, a timeout or a rate limit leaves good
+// credentials good.
+func rejectedCredentials(err error) bool {
+	var login5Err *login5.LoginError
+	if errors.As(err, &login5Err) {
+		return login5Err.Code == login5pb.LoginError_INVALID_CREDENTIALS
+	}
+
+	var apErr *ap.AccesspointLoginError
+	if errors.As(err, &apErr) && apErr.Message != nil {
+		return apErr.Message.GetErrorCode() == pb.ErrorCode_BadCredentials
+	}
+
+	return false
+}
+
+// forgetCredentials removes the persisted zeroconf credentials from the state
+// and saves it.
+func (app *App) forgetCredentials() error {
+	app.stateMu.Lock()
+	app.state.Credentials.Username = ""
+	app.state.Credentials.Data = nil
+	app.stateMu.Unlock()
+
+	return app.persistState()
 }
 
 func (app *App) runSpotifyToken(ctx context.Context, username, token string) error {
